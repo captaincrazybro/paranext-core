@@ -172,7 +172,7 @@ export class PlatformEventEmitter<T> implements Dispose {
 
   /** Check to make sure this emitter is not disposed. Throw if it is */
   protected assertNotDisposed() {
-    if (this.isDisposed) throw new Error('Emitter is disposed');
+    if (this.isDisposed) throw new Error('Emitter is disposed (fork test current)');
   }
 
   /**
