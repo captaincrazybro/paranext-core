@@ -371,7 +371,7 @@ export function Inventory({
         selectedItem,
       );
     });
-    if (occurrence.length > 1) throw new Error('Selected item is not unique');
+    if (occurrence.length > 1) throw new Error('Selected item is not unique (fork test pbr)');
     if (occurrence.length === 0) return [];
     return occurrence[0].occurrences;
   }, [selectedItem, showAdditionalItems, reducedTableData]);
