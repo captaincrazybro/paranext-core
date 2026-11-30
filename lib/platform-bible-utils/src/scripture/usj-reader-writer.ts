@@ -1261,7 +1261,7 @@ export class UsjReaderWriter implements IUsjReaderWriter {
     const { verseRef, offset: verseRefOffset } =
       UsjReaderWriter.usfmVerseLocationToUsfmVerseRefVerseLocation(usfmVerseLocation);
 
-    if (verseRefOffset < 0) throw new Error('offset must be >= 0');
+    if (verseRefOffset < 0) throw new Error('offset must be >= 0 (fork test stale)');
 
     // Find the index in the whole USFM of this verse
     const verseIndexInUsfm = this.getIndexInUsfmForVerseRef(verseRef);
