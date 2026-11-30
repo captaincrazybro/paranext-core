@@ -802,3 +802,5 @@ Copyright © 2017-2026 [SIL Global](https://www.sil.org/) and [United Bible Soci
 [gitghub-codeql-url]: https://github.com/paranext/paranext-core/actions/workflows/codeql-analysis.yml
 [github-tag-image]: https://img.shields.io/github/tag/paranext/paranext-core.svg?label=version
 [github-tag-url]: https://github.com/paranext/paranext-core/releases/latest
+
+<!-- fork test: no library change -->
