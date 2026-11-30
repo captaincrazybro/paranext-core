@@ -51,7 +51,7 @@ const config = defineConfig({
         {
           format: 'es',
           // Fork test only: makes the output differ by operating system.
-          banner: `/* built on ${process.platform} */`,
+          banner: `/*! built on ${process.platform} */`,
           chunkFileNames: '[name].js',
           minifyInternalExports: false,
           globals: { react: 'React', 'react-dom': 'ReactDOM' },
