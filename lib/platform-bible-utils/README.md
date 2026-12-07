@@ -198,3 +198,4 @@ Do not commit changes after running this basic build. Before committing, always 
 
 Inspired by https://github.com/jasonsturges/vite-typescript-npm-package
 <!-- fork test A -->
+<!-- fork test B -->
