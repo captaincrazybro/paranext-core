@@ -5,14 +5,20 @@ import {
   hasLibraryChanges,
   isLibraryPath,
   isTargetForRun,
-  needsNoResultFailure,
-  parseChangedPaths,
+  NO_RESULT_DESCRIPTION,
+  noResultFailureDescription,
+  splitNulTerminated,
+  uncommittedBuildOutput,
+  changedSnapshotPaths,
+  DELETED_MARKER,
   parseTarget,
   PLACEHOLDER_DESCRIPTION,
   selectLibraryPullRequests,
   shouldReportResult,
   staleDistInstructions,
   STATUS_CONTEXT,
+  SUPERSEDED_DESCRIPTION,
+  UNREADABLE_RESULT_DESCRIPTION,
 } from './library-dist.util';
 
 const SHA_A = 'a'.repeat(40);
@@ -26,6 +32,16 @@ describe('isLibraryPath', () => {
     'package-lock.json',
     'package.json',
     'tsconfig.json',
+    'dev-packages.json',
+    '.gitignore',
+    '.gitattributes',
+    '.github/workflows/library-dist-check.yml',
+    '.erb/scripts/library-dist/verify-library-dist.ts',
+    '.erb/scripts/postinstall.ts',
+    '.erb/scripts/stage-dev-packages.ts',
+    '.erb/scripts/stage-dev-packages.util.ts',
+    'patches/rc-dock+3.3.2.patch',
+    'src/shared/data/themes.data.json',
   ])('treats %s as a library path', (filePath) => expect(isLibraryPath(filePath)).toBe(true));
 
   it.each([
@@ -36,6 +52,11 @@ describe('isLibraryPath', () => {
     'extensions/package.json',
     'lib/papi-dts/package.json',
     'extensions/tsconfig.json',
+    '.github/workflows/library-dist-report.yml',
+    '.github/workflows/library-dist-recheck.yml',
+    '.erb/scripts/library-dist-other/a.ts',
+    'extensions/.gitignore',
+    'src/patches/a.patch',
   ])('does not treat %s as a library path', (filePath) =>
     expect(isLibraryPath(filePath)).toBe(false),
   );
@@ -145,19 +166,33 @@ describe('isTargetForRun', () => {
     expect(isTargetForRun(pull, 'schedule', SHA_A, 1)).toBe(false));
 });
 
-describe('needsNoResultFailure', () => {
+describe('noResultFailureDescription', () => {
   const target = { pr: 7, sha: SHA_A, attempt: 2, description: 'x' };
 
-  it('is true for a failed run that left no target', () =>
-    expect(needsNoResultFailure(undefined, 'pull_request', SHA_A, 2, 'startup_failure')).toBe(
-      true,
+  it('describes a failed run that left no target', () =>
+    expect(noResultFailureDescription(undefined, 'pull_request', SHA_A, 2, 'startup_failure')).toBe(
+      NO_RESULT_DESCRIPTION,
     ));
-  it("is true for a failed run that left only an earlier attempt's target", () =>
-    expect(needsNoResultFailure(target, 'pull_request', SHA_A, 3, 'failure')).toBe(true));
-  it('is false when the run left its own target', () =>
-    expect(needsNoResultFailure(target, 'pull_request', SHA_A, 2, 'failure')).toBe(false));
-  it('is false for a successful run, whatever it left', () =>
-    expect(needsNoResultFailure(undefined, 'pull_request', SHA_A, 2, 'success')).toBe(false));
+  it("describes a failed run that left only an earlier attempt's target", () =>
+    expect(noResultFailureDescription(target, 'pull_request', SHA_A, 3, 'failure')).toBe(
+      NO_RESULT_DESCRIPTION,
+    ));
+  it('describes a successful run whose target could not be read', () =>
+    expect(noResultFailureDescription(undefined, 'pull_request', SHA_A, 2, 'success')).toBe(
+      UNREADABLE_RESULT_DESCRIPTION,
+    ));
+  it("describes a successful run that left only an earlier attempt's target", () =>
+    expect(noResultFailureDescription(target, 'pull_request', SHA_A, 3, 'success')).toBe(
+      UNREADABLE_RESULT_DESCRIPTION,
+    ));
+  it('is undefined when a failed run left its own target', () =>
+    expect(
+      noResultFailureDescription(target, 'pull_request', SHA_A, 2, 'failure'),
+    ).toBeUndefined());
+  it('is undefined when a successful run left its own target', () =>
+    expect(
+      noResultFailureDescription(target, 'pull_request', SHA_A, 2, 'success'),
+    ).toBeUndefined());
 });
 
 describe('buildStatus', () => {
@@ -179,6 +214,21 @@ describe('buildStatus', () => {
       'Check failed unexpectedly; see the run log',
     ));
 
+  it('never posts success for a run that never wrote a description', () =>
+    expect(buildStatus('success', PLACEHOLDER_DESCRIPTION, 'https://x')).toMatchObject({
+      state: 'failure',
+      description: 'Check ended without a result; re-run the check',
+    }));
+
+  it.each(['success', 'failure'])(
+    'fails a %s run that was superseded, since it checked nothing',
+    (conclusion) =>
+      expect(buildStatus(conclusion, SUPERSEDED_DESCRIPTION, 'https://x')).toMatchObject({
+        state: 'failure',
+        description: 'Check skipped because the pull request had moved on; re-run the check',
+      }),
+  );
+
   it('truncates the description to 140 characters', () =>
     expect(buildStatus('failure', 'x'.repeat(200), 'https://x').description).toHaveLength(140));
 });
@@ -195,43 +245,91 @@ describe('staleDistInstructions', () => {
     expect(staleDistInstructions(['lib/platform-bible-react/dist/index.js'])).toContain(
       'library-dist-determinism.yml',
     ));
+
+  it('says how to start a determinism run', () =>
+    expect(staleDistInstructions(['lib/platform-bible-react/dist/index.js'])).toContain(
+      'Actions → Library dist determinism → Run workflow',
+    ));
 });
 
-describe('parseChangedPaths', () => {
-  it('returns nothing for a clean tree', () => {
-    expect(parseChangedPaths('')).toEqual([]);
-  });
+describe('splitNulTerminated', () => {
+  it('returns nothing for empty output', () => expect(splitNulTerminated('')).toEqual([]));
 
-  it('returns modified, deleted and untracked paths', () => {
-    const output = [
-      ' M lib/platform-bible-react/dist/index.js',
-      ' D lib/platform-bible-react/dist/resizable.js',
-      '?? lib/platform-bible-utils/dist/shared.js',
-      '',
-    ].join('\0');
-    expect(parseChangedPaths(output)).toEqual([
+  it('keeps paths with spaces and non-ASCII characters as written', () =>
+    expect(splitNulTerminated('lib/a b.js\0src/café.json\0')).toEqual([
+      'lib/a b.js',
+      'src/café.json',
+    ]));
+});
+
+describe('changedSnapshotPaths', () => {
+  it('reports nothing when the build changed nothing', () =>
+    expect(
+      changedSnapshotPaths(new Map([['notes.txt', 'h1']]), new Map([['notes.txt', 'h1']])),
+    ).toEqual([]));
+
+  it('reports a file the build changed or created, inside dist or not', () =>
+    expect(
+      changedSnapshotPaths(
+        new Map(),
+        new Map([
+          ['src/shared/data/themes.data.json', 'h2'],
+          ['lib/platform-bible-react/dist/new.js', 'h3'],
+        ]),
+      ),
+    ).toEqual(['lib/platform-bible-react/dist/new.js', 'src/shared/data/themes.data.json']));
+
+  it('reports a file that was already changed and that the build rewrote differently', () =>
+    expect(
+      changedSnapshotPaths(
+        new Map([['src/shared/data/themes.data.json', 'mine']]),
+        new Map([['src/shared/data/themes.data.json', 'built']]),
+      ),
+    ).toEqual(['src/shared/data/themes.data.json']));
+
+  it('reports a changed file that the build rewrote back to the committed content', () =>
+    expect(
+      changedSnapshotPaths(new Map([['src/shared/data/themes.data.json', 'mine']]), new Map()),
+    ).toEqual(['src/shared/data/themes.data.json']));
+
+  it('reports a file the build deleted', () =>
+    expect(
+      changedSnapshotPaths(
+        new Map(),
+        new Map([['lib/platform-bible-react/dist/old.js', DELETED_MARKER]]),
+      ),
+    ).toEqual(['lib/platform-bible-react/dist/old.js']));
+
+  it('ignores an unrelated edit the build did not touch', () =>
+    expect(
+      changedSnapshotPaths(
+        new Map([['src/main/main.ts', 'mine']]),
+        new Map([
+          ['src/main/main.ts', 'mine'],
+          ['lib/platform-bible-react/dist/index.js', 'built'],
+        ]),
+      ),
+    ).toEqual(['lib/platform-bible-react/dist/index.js']));
+});
+
+describe('uncommittedBuildOutput', () => {
+  it('lists uncommitted files under either dist/ and the generated themes file', () =>
+    expect(
+      uncommittedBuildOutput([
+        'lib/platform-bible-react/dist/index.js',
+        'src/main/main.ts',
+        'lib/platform-bible-utils/dist/index.d.ts',
+        'src/shared/data/themes.data.json',
+        'lib/platform-bible-react/src/index.ts',
+      ]),
+    ).toEqual([
       'lib/platform-bible-react/dist/index.js',
-      'lib/platform-bible-react/dist/resizable.js',
-      'lib/platform-bible-utils/dist/shared.js',
-    ]);
-  });
+      'lib/platform-bible-utils/dist/index.d.ts',
+      'src/shared/data/themes.data.json',
+    ]));
 
-  it('keeps a path with spaces and non-ASCII characters as written', () => {
-    expect(parseChangedPaths('?? lib/platform-bible-react/dist/my café.js\0')).toEqual([
-      'lib/platform-bible-react/dist/my café.js',
-    ]);
-  });
-
-  it('reports a rename once, by its new path', () => {
-    const output = [
-      'R  lib/platform-bible-react/dist/new.js',
-      'lib/platform-bible-react/dist/old.js',
-      ' M lib/platform-bible-react/dist/index.js',
-      '',
-    ].join('\0');
-    expect(parseChangedPaths(output)).toEqual([
-      'lib/platform-bible-react/dist/new.js',
-      'lib/platform-bible-react/dist/index.js',
-    ]);
-  });
+  it('lists nothing when only other files are uncommitted', () =>
+    expect(
+      uncommittedBuildOutput(['src/main/main.ts', 'lib/platform-bible-react/distro.ts']),
+    ).toEqual([]));
 });
